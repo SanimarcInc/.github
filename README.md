@@ -19,7 +19,7 @@ Tout repo qui n'a pas ses propres fichiers en hérite automatiquement :
 | `ci-node.yml` | install, lint, test, build Node | `uses: SanimarcInc/.github/.github/workflows/ci-node.yml@main` |
 | `ci-validation.yml` | Syntaxe TypeScript/JavaScript, Python, JSON et YAML ; liens Markdown brisés en avertissement (repos de scripts et de documentation) | `uses: SanimarcInc/.github/.github/workflows/ci-validation.yml@main` |
 | `ci-php.yml` | syntaxe PHP, composer, tests Laravel en option | `uses: SanimarcInc/.github/.github/workflows/ci-php.yml@main` |
-| `deploy-plesk.yml` | Déploiement sur un serveur Plesk par son runner auto-hébergé : construction chez GitHub, sauvegarde, `rsync` qui protège les données, commande après déploiement, vérification d'URL et retour arrière automatique. `main` → dev, `release` → prod. Aucun secret | `uses: SanimarcInc/.github/.github/workflows/deploy-plesk.yml@main` (exemple : `Webhooks-Sanimarc/.github/workflows/deploy.yml`) |
+| `deploy-plesk.yml` | Déploiement sur un serveur Plesk par son runner auto-hébergé : construction chez GitHub, sauvegarde, `rsync` qui protège les données, commande après déploiement, vérification d'URL et retour arrière automatique. push sur `dev` → serveur de dev, push sur `release` → prod ; `main` ne déploie rien. Aucun secret | `uses: SanimarcInc/.github/.github/workflows/deploy-plesk.yml@main` (exemple : `Webhooks-Sanimarc/.github/workflows/deploy.yml`) |
 
 ### Runners auto-hébergés
 Un runner par serveur Plesk, groupe `deploiement-serveurs` (repos privés choisis seulement) : `ppanel1-gsm` et `ppanel1-whc` (prod), `ppanel2-gsm` et `ppanel2-whc` (dev). Ils tournent sous le compte de l'abonnement Plesk, jamais root. **Ce repo est public : aucun de ses propres workflows ne doit viser ces runners.**
