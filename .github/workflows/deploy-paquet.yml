@@ -1,0 +1,96 @@
+# Déploiement réutilisable pour les apps qui ont leur propre script de déploiement
+# (SuiteSanimarc, SaniPlan, Apps-Sanimarc…) : migrations, tests, versions, retour arrière restent dans l'app.
+#
+# 1. paquet (ubuntu-latest) : paquet git (git bundle) de la branche poussée, en artifact.
+# 2. installer (runner du serveur visé) : sudo /usr/local/sbin/sanimarc-deployer <application> <branche> <paquet>.
+#    Le lanceur (root, installé à la main sur le serveur) refuse toute branche autre que celle prévue pour
+#    ce serveur, pose le paquet comme « origin » du clone de déploiement de l'app, puis lance le script de
+#    l'app sous son compte avec « --ref origin/<branche> ». Le serveur ne contacte jamais GitHub.
+#
+# Aucun secret : seul GITHUB_TOKEN sert (artifact). Réglages par app et par serveur :
+# /etc/sanimarc-deploiement/<application>.conf (voir Sanimarc-Plateforme/docs/deploiement-plesk.md).
+name: deploy-paquet
+on:
+  workflow_call:
+    inputs:
+      serveur:
+        description: "Étiquette du runner visé : ppanel1-gsm, ppanel2-gsm, ppanel1-whc ou ppanel2-whc"
+        type: string
+        required: true
+      application:
+        description: "Nom de l'application dans /etc/sanimarc-deploiement/ sur ce serveur (ex. suite, saniplan, apps)"
+        type: string
+        required: true
+      verifier:
+        description: "URL qui doit répondre 2xx ou 3xx après le déploiement. Vide = le script de l'app vérifie lui-même"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  paquet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Paquet git
+        env:
+          BRANCHE: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git update-ref "refs/remotes/origin/$BRANCHE" "$GITHUB_SHA"
+          git bundle create "$RUNNER_TEMP/paquet.bundle" "refs/remotes/origin/$BRANCHE"
+          git bundle verify --quiet "$RUNNER_TEMP/paquet.bundle"
+          echo "Paquet : $(du -h "$RUNNER_TEMP/paquet.bundle" | cut -f1), origin/$BRANCHE = ${GITHUB_SHA::7}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paquet
+          path: ${{ runner.temp }}/paquet.bundle
+          retention-days: 7
+
+  installer:
+    needs: paquet
+    runs-on: [self-hosted, "${{ inputs.serveur }}"]
+    timeout-minutes: 45
+    concurrency:
+      group: deploiement-${{ inputs.serveur }}-${{ inputs.application }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: paquet
+          path: ${{ runner.temp }}/paquet
+
+      - name: Déployer
+        env:
+          APPLICATION: ${{ inputs.application }}
+          BRANCHE: ${{ github.ref_name }}
+        run: sudo -n /usr/local/sbin/sanimarc-deployer "$APPLICATION" "$BRANCHE" "$RUNNER_TEMP/paquet/paquet.bundle"
+
+      - name: Vérification
+        if: inputs.verifier != ''
+        env:
+          VERIFIER: ${{ inputs.verifier }}
+        run: |
+          for i in 1 2 3 4 5; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$VERIFIER" || true)"
+            echo "Vérification $i : HTTP $code"
+            case "$code" in 2??|3??) exit 0 ;; esac
+            sleep 5
+          done
+          echo "::error::$VERIFIER ne répond pas correctement"; exit 1
+
+      - name: Résumé
+        if: always()
+        env:
+          APPLICATION: ${{ inputs.application }}
+          RESULTAT: ${{ job.status }}
+        run: |
+          echo "### $APPLICATION sur $(hostname -s) : $RESULTAT (${GITHUB_SHA::7})" >> "$GITHUB_STEP_SUMMARY"
