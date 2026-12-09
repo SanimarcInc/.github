@@ -12,7 +12,12 @@ Avant de coder, il y a une issue qui décrit le besoin. Son numéro se retrouve 
 | Branche | Rôle |
 |---|---|
 | `main` | Ce qui est en production. On n'y pousse jamais directement. |
-| `dev` | (optionnel) Intégration avant la mise en prod. |
+| `dev` | **Déploiement sur le serveur de dev** (ppanel2-*). Chaque push déploie. |
+| `release` | **Déploiement en production** (ppanel1-*). Chaque push déploie. |
+
+`main` ne déploie rien. `dev` et `release` ne reçoivent jamais de commit écrit directement : on y **pousse un commit qui existe déjà**.
+- Essayer en dev : `git push origin main:dev`, ou une branche de travail avant sa fusion : `git push -f origin feat/142-filtre:dev`.
+- Mettre en prod, après vérification en dev : `git push origin main:release`.
 
 Les repos qui ont des environnements dédiés (`demo`, `prod`, `test`) les gardent, mais on y arrive toujours par PR.
 
@@ -26,7 +31,7 @@ Les repos qui ont des environnements dédiés (`demo`, `prod`, `test`) les garde
 
 Exemples : `feat/142-filtre-livrables`, `fix/158-acces-membres`, `docs/12-readme`
 
-Pour regrouper un lot de mise en prod : `release/AAAA-MM-JJ` (ex. `release/2026-11-10`).
+Pour regrouper un lot de mise en prod : `livraison/AAAA-MM-JJ` (ex. `livraison/2026-11-10`). Pas `release/…` : Git ne permet pas une branche `release` et des branches `release/…` en même temps.
 
 Plus de `feature/`, `correctif/`, `claude/nom-au-hasard`, `quickfix` ou de noms sans préfixe.
 
@@ -65,7 +70,7 @@ Les agents (Claude Code, Codex, Copilot, Cursor…) suivent exactement le même 
 4. **Nommer la branche** selon la section 2, jamais avec un nom aléatoire.
 5. **Documenter sur l'issue** : un commentaire à la création de la branche (nom de la branche et plan), puis un à l'ouverture de la PR.
 6. **Remplir la PR au complet** : titre au format, toutes les sections du template, `Closes #`.
-7. **Ne jamais pousser directement** sur `main`, `master`, `dev`, `demo` ou `prod`.
+7. **Ne jamais pousser directement** sur `main`, `master`, `demo` ou `prod`. `dev` et `release` servent à déployer : l'agent n'y pousse que si l'utilisateur le demande.
 8. **Ne jamais commiter de secret** (`.env`, mot de passe, clé, token).
 9. **Tenir la fiche du repo à jour** (description, site web, sujets) et le README, chaque fois qu'une PR change le but, la stack ou l'URL du repo.
 
