@@ -1,0 +1,209 @@
+# Déploiement réutilisable sur un serveur Plesk, par le runner auto-hébergé de ce serveur.
+#
+# 1. construire (ubuntu-latest, chez GitHub) : commande facultative, puis paquet en artifact.
+# 2. installer (runner du serveur visé)      : vérifications, sauvegarde, rsync qui protège les
+#    chemins donnés, commande après déploiement, vérification d'URL ; en cas d'échec, la
+#    sauvegarde est remise et le workflow échoue.
+#
+# Aucun secret : seul GITHUB_TOKEN sert (téléchargement de l'artifact). Les secrets des apps
+# restent sur le serveur (ex. fichier chargé par auto_prepend_file), jamais dans git.
+# Standard : Sanimarc-Plateforme/docs/deploiement-plesk.md
+name: deploy-plesk
+on:
+  workflow_call:
+    inputs:
+      serveur:
+        description: "Étiquette du runner visé : ppanel1-gsm, ppanel2-gsm, ppanel1-whc ou ppanel2-whc"
+        type: string
+        required: true
+      dossier:
+        description: "Dossier absolu à remplacer sur le serveur (sous /var/www/vhosts/ ou /opt/)"
+        type: string
+        required: true
+      proteger:
+        description: "Motifs rsync (un par ligne) jamais envoyés ni effacés sur le serveur : données, vendor, fichiers gérés par Plesk. Ex. /data/  *.log"
+        type: string
+        default: ""
+      ne-pas-envoyer:
+        description: "Chemins du repo (tar --exclude, un par ligne) à ne pas mettre dans le paquet"
+        type: string
+        default: |
+          ./.git
+          ./.github
+          ./.claude
+          ./AGENTS.md
+          ./CLAUDE.md
+          ./README.md
+          ./.env.example
+          ./.editorconfig
+          ./.gitattributes
+          ./.gitignore
+      construire:
+        description: "Commande de construction sur ubuntu-latest (ex. composer install --no-dev). Vide = aucune"
+        type: string
+        default: ""
+      php-version:
+        description: "Installe PHP et Composer pour la construction. Vide = non"
+        type: string
+        default: ""
+      node-version:
+        description: "Installe Node pour la construction. Vide = non"
+        type: string
+        default: ""
+      requis:
+        description: "Chemins (un par ligne) qui doivent exister sur le serveur avant de déployer, ex. le fichier de secrets"
+        type: string
+        default: ""
+      apres:
+        description: "Commande lancée sur le serveur, dans le dossier, après la copie (migrations, cache, redémarrage)"
+        type: string
+        default: ""
+      verifier:
+        description: "URL qui doit répondre 2xx ou 3xx après le déploiement. Vide = pas de vérification"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  construire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - if: inputs.php-version != ''
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ inputs.php-version }}
+          tools: composer
+          coverage: none
+
+      - if: inputs.node-version != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Construction
+        if: inputs.construire != ''
+        env:
+          CONSTRUIRE: ${{ inputs.construire }}
+        run: bash -euo pipefail -c "$CONSTRUIRE"
+
+      - name: Paquet
+        env:
+          NE_PAS_ENVOYER: ${{ inputs.ne-pas-envoyer }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r p; do
+            p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+            [ -n "$p" ] && args+=("--exclude=$p")
+          done <<< "$NE_PAS_ENVOYER"
+          tar czf "$RUNNER_TEMP/paquet.tgz" "${args[@]}" -C . .
+          echo "Paquet : $(du -h "$RUNNER_TEMP/paquet.tgz" | cut -f1), $(tar tzf "$RUNNER_TEMP/paquet.tgz" | grep -vc '/$') fichiers"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paquet
+          path: ${{ runner.temp }}/paquet.tgz
+          retention-days: 7
+
+  installer:
+    needs: construire
+    runs-on: [self-hosted, "${{ inputs.serveur }}"]
+    timeout-minutes: 20
+    concurrency:
+      group: deploiement-${{ inputs.serveur }}-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: paquet
+          path: ${{ runner.temp }}/paquet
+
+      - name: Installer
+        env:
+          DOSSIER: ${{ inputs.dossier }}
+          PROTEGER: ${{ inputs.proteger }}
+          REQUIS: ${{ inputs.requis }}
+          APRES: ${{ inputs.apres }}
+          VERIFIER: ${{ inputs.verifier }}
+          NOM: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+
+          # 1. Vérifications
+          DOSSIER="${DOSSIER%/}"
+          case "$DOSSIER" in
+            /var/www/vhosts/?*|/opt/?*) ;;
+            *) echo "::error::Dossier refusé : $DOSSIER (seulement sous /var/www/vhosts/ ou /opt/)"; exit 1 ;;
+          esac
+          case "$DOSSIER" in *..*) echo "::error::Dossier refusé : $DOSSIER"; exit 1 ;; esac
+          if [ ! -d "$DOSSIER" ] || [ ! -w "$DOSSIER" ]; then
+            echo "::error::$DOSSIER n'existe pas ou n'est pas modifiable par $(id -un)"; exit 1
+          fi
+          while IFS= read -r f; do
+            f="$(trim "$f")"; [ -z "$f" ] && continue
+            [ -e "$f" ] || { echo "::error::Fichier requis absent sur $(hostname -s) : $f"; exit 1; }
+          done <<< "$REQUIS"
+
+          # Motifs protégés : rsync --exclude (ni envoyés ni effacés) et tar --exclude (hors sauvegarde)
+          RS=(); TA=()
+          while IFS= read -r p; do
+            p="$(trim "$p")"; [ -z "$p" ] && continue
+            RS+=("--exclude=$p")
+            t="${p%/}"; case "$t" in /*) t=".$t" ;; esac
+            TA+=("--exclude=$t")
+          done <<< "$PROTEGER"
+
+          # 2. Sauvegarde (3 gardées)
+          SAUV="$(dirname "$RUNNER_TEMP")/_sauvegardes/$NOM"
+          mkdir -p "$SAUV"
+          ARCHIVE="$SAUV/$(date +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}.tgz"
+          tar czf "$ARCHIVE" "${TA[@]}" -C "$DOSSIER" .
+          find "$SAUV" -maxdepth 1 -name '*.tgz' -printf '%T@ %p\n' | sort -rn | tail -n +4 | cut -d' ' -f2- | xargs -r -d '\n' rm -f
+          echo "Sauvegarde : $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
+
+          NOUVEAU="$RUNNER_TEMP/nouveau"; rm -rf "$NOUVEAU"; mkdir -p "$NOUVEAU"
+          tar xzf "$RUNNER_TEMP/paquet/paquet.tgz" -C "$NOUVEAU"
+
+          restaurer() {
+            echo "::warning::Échec : remise de la sauvegarde $ARCHIVE"
+            local R="$RUNNER_TEMP/restauration"; rm -rf "$R"; mkdir -p "$R"
+            tar xzf "$ARCHIVE" -C "$R"
+            rsync -rlt --delete "${RS[@]}" "$R"/ "$DOSSIER"/
+            echo "Sauvegarde remise."
+          }
+
+          # 3. Copie : -rlt sans propriétaire, groupe ni droits, pour garder ceux de Plesk
+          if ! rsync -rlt --delete --itemize-changes "${RS[@]}" "$NOUVEAU"/ "$DOSSIER"/ > "$RUNNER_TEMP/changements.txt"; then
+            restaurer; exit 1
+          fi
+          echo "Fichiers modifiés : $(grep -c '^[<>c*]' "$RUNNER_TEMP/changements.txt" || true)"
+          grep '^\*deleting' "$RUNNER_TEMP/changements.txt" | sed 's/^/  /' | head -50 || true
+
+          # 4. Commande après déploiement
+          if [ -n "$(trim "$APRES")" ]; then
+            if ! (cd "$DOSSIER" && bash -euo pipefail -c "$APRES"); then
+              echo "::error::La commande après déploiement a échoué"; restaurer; exit 1
+            fi
+          fi
+
+          # 5. Vérification
+          if [ -n "$(trim "$VERIFIER")" ]; then
+            ok=0
+            for i in 1 2 3 4 5; do
+              code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$VERIFIER" || true)"
+              echo "Vérification $i : HTTP $code"
+              case "$code" in 2??|3??) ok=1; break ;; esac
+              sleep 5
+            done
+            if [ "$ok" != 1 ]; then
+              echo "::error::$VERIFIER ne répond pas correctement"; restaurer; exit 1
+            fi
+          fi
+          echo "### Déployé sur $(hostname -s) : \`$DOSSIER\` (${GITHUB_SHA::7})" >> "$GITHUB_STEP_SUMMARY"
