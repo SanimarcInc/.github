@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -49,7 +49,7 @@ jobs:
           git bundle verify --quiet "$RUNNER_TEMP/paquet.bundle"
           echo "Paquet : $(du -h "$RUNNER_TEMP/paquet.bundle" | cut -f1), origin/$BRANCHE = ${GITHUB_SHA::7}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: paquet
           path: ${{ runner.temp }}/paquet.bundle
@@ -63,7 +63,7 @@ jobs:
       group: deploiement-${{ inputs.serveur }}-${{ inputs.application }}
       cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: paquet
           path: ${{ runner.temp }}/paquet
