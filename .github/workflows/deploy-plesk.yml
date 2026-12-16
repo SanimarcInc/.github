@@ -58,6 +58,10 @@ on:
         description: "Commande lancée sur le serveur, dans le dossier, après la copie (migrations, cache, redémarrage)"
         type: string
         default: ""
+      artifact:
+        description: "Nom d'un artifact déjà construit par le workflow appelant (ex. un site statique construit avec un jeton). Non vide = pas de checkout ni de construction : le paquet est fait à partir de cet artifact. Le déploiement reste sans secret"
+        type: string
+        default: ""
       verifier:
         description: "URL qui doit répondre 2xx ou 3xx après le déploiement. Vide = pas de vérification"
         type: string
@@ -72,22 +76,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - if: inputs.artifact == ''
+        uses: actions/checkout@v7
 
-      - if: inputs.php-version != ''
+      - name: Site déjà construit
+        if: inputs.artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: .
+
+      - if: inputs.artifact == '' && inputs.php-version != ''
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ inputs.php-version }}
           tools: composer
           coverage: none
 
-      - if: inputs.node-version != ''
+      - if: inputs.artifact == '' && inputs.node-version != ''
         uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
 
       - name: Construction
-        if: inputs.construire != ''
+        if: inputs.artifact == '' && inputs.construire != ''
         env:
           CONSTRUIRE: ${{ inputs.construire }}
         run: bash -euo pipefail -c "$CONSTRUIRE"
